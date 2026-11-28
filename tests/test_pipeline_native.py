@@ -29,7 +29,7 @@ import pytest
 from app.auth import COOKIE
 from app.config import Settings
 from app.db import Database
-from app.extraction import MAX_BYTES, CandidateField, CandidateLine, InvoiceCandidate, Source, read_document
+from app.extraction import MAX_BYTES, CandidateField, CandidateLine, ExtractionError, InvoiceCandidate, Source, read_document
 from app.main import create_app
 from app.processing import Pipeline
 from app.procurement import import_reference, parse_reference
@@ -301,6 +301,28 @@ def test_happy_path_atomically_records_ledger_and_outbox(system):
     assert scalar(system,'SELECT count(*) FROM app.export_tasks')==1
     assert 'storage_key' not in result['submission'] and 'lease_token' not in result['run']
     assert system['pipeline'].process_once() is False
+
+
+def test_missing_model_field_is_explained_and_same_upload_can_be_retried(system):
+    sid, _ = upload(system)
+    failure = ExtractionError('EXTRACTION_MISSING_FIELDS', missing_fields=('invoice_number',))
+    with patch.object(system['extractor'], 'extract', side_effect=failure):
+        assert system['pipeline'].process_once()
+
+    failed = state(system, sid)
+    assert failed['submission']['status'] == 'processing_failed'
+    assert failed['run']['state'] == 'failed'
+    assert failed['run']['error_code'] == 'EXTRACTION_MISSING_FIELDS'
+    assert failed['validation'] is None
+    assert failed['acceptance'] is None
+    assert 'invoice number' in failed['decision']['primary_reason']
+    assert 'same upload' in failed['decision']['next_action']
+
+    response = system['client'].post(f'/api/submissions/{sid}/retry', headers={'Origin': ORIGIN})
+    assert response.status_code == 202
+    assert system['pipeline'].process_once()
+    assert state(system, sid)['submission']['status'] == 'accepted'
+    assert len(system['storage'].uploads) == 1
 
 
 def test_exact_file_duplicate_skips_extraction_and_reexport_identity_blocks(system):

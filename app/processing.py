@@ -149,7 +149,7 @@ class Pipeline:
             c.execute('UPDATE app.processing_runs SET stage=%s,lease_until=now()+interval \'5 minutes\' WHERE id=%s', (stage,run['id']))
             audit(c,run['submission_id'],'processing.stage',run=run['id'],stage=stage)
 
-    def fail(self, run, code, state='processing_failed'):
+    def fail(self, run, code, state='processing_failed', *, missing_fields=()):
         with self.db.transaction() as c:
             if not self.fence(c, run):
                 return
@@ -163,7 +163,10 @@ class Pipeline:
             if s['status'] in ('received','processing'):
                 transition(c,s['id'],s['uploaded_by'],state,code)
             c.execute("UPDATE app.processing_runs SET state='failed',stage='failed',error_code=%s,finished_at=now(),lease_token=NULL,lease_until=NULL WHERE id=%s", (code,run['id']))
-            audit(c,s['id'],'processing.failed',run=run['id'],details={'code':code})
+            details = {'code': code}
+            if missing_fields:
+                details['missing_fields'] = list(missing_fields)
+            audit(c,s['id'],'processing.failed',run=run['id'],details=details)
 
     def process_once(self):
         run = self.claim()
@@ -257,7 +260,7 @@ class Pipeline:
                 c.execute("UPDATE app.processing_runs SET state='completed',stage=%s,finished_at=now(),lease_token=NULL,lease_until=NULL WHERE id=%s",(state,run['id']))
                 audit(c,s['id'],'validation.completed',run=run['id'],details={'validation_id':str(validation_id),'state':state})
         except ExtractionError as e:
-            self.fail(run,e.code)
+            self.fail(run,e.code,missing_fields=e.missing_fields)
         except Exception:
             self.fail(run,'PROCESSING_UNAVAILABLE')
         return True
