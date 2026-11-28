@@ -83,3 +83,21 @@ def test_date_and_conflicting_total_holds_have_specific_non_override_actions():
 def test_missing_allocation_is_the_primary_blocker_before_dependent_arithmetic():
     data=held('line_allocation',None);data['validation']['checks'].append({'code':'arithmetic','status':'review'})
     assert explain_decision(data)['reason_code']=='LINE_ALLOCATION'
+
+
+def test_missing_extraction_fields_explain_the_current_failure_and_retry_same_upload():
+    code = 'EXTRACTION_MISSING_FIELDS'
+    data = {
+        'submission': {'status': 'processing_failed'},
+        'run': {'id': 'current', 'error_code': code},
+        'audit': [
+            {'run_id': 'current', 'event_type': 'processing.failed',
+             'details': {'code': code, 'missing_fields': ['invoice_number']}},
+            {'run_id': 'older', 'event_type': 'processing.failed',
+             'details': {'code': code, 'missing_fields': ['total_gross']}},
+        ],
+    }
+    result = explain_decision(data)
+    assert result['primary_reason'] == 'The extraction service returned incomplete details for invoice number.'
+    assert 'same upload' in result['next_action']
+    assert result['reason_code'] == code

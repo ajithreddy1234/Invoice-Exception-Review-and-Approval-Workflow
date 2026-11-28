@@ -2,6 +2,20 @@
 from datetime import datetime
 
 
+EXTRACTION_FIELD_LABELS = {
+    'vendor_name': 'vendor name',
+    'invoice_number': 'invoice number',
+    'invoice_date': 'invoice date',
+    'po_reference': 'purchase order reference',
+    'currency': 'currency',
+    'subtotal_net': 'subtotal',
+    'tax_amount': 'tax amount',
+    'total_gross': 'invoice total',
+    'tax_presentation': 'tax format',
+    'line_items': 'line items',
+}
+
+
 def _time(value):
     if isinstance(value, datetime):
         return value
@@ -69,8 +83,25 @@ def explain_decision(data):
         return reason('SOURCE_EXPIRED', 'The original source has reached its retention limit.',
                       'Upload an authorized readable original for a new verification. Retained history remains available.')
     if status == 'processing_failed':
-        return reason((data.get('run') or {}).get('error_code') or 'PROCESSING_FAILED',
-                      'Document processing did not finish; no financial decision was committed.',
+        run = data.get('run') or {}
+        code = run.get('error_code') or 'PROCESSING_FAILED'
+        if code == 'EXTRACTION_MISSING_FIELDS':
+            fields = next((
+                (event.get('details') or {}).get('missing_fields', [])
+                for event in reversed(data.get('audit', []))
+                if event.get('event_type') == 'processing.failed'
+                and str(event.get('run_id')) == str(run.get('id'))
+                and (event.get('details') or {}).get('code') == code
+            ), [])
+            labels = [EXTRACTION_FIELD_LABELS[field] for field in fields if field in EXTRACTION_FIELD_LABELS]
+            message = 'The extraction service returned incomplete invoice details.'
+            if labels:
+                message = 'The extraction service returned incomplete details for ' + ', '.join(labels) + '.'
+            return reason(code, message, 'Select Re-run verification to process the same upload again.')
+        if code == 'EXTRACTION_INVALID_RESPONSE':
+            return reason(code, 'The extraction service returned invoice details in an unexpected format.',
+                          'Select Re-run verification to process the same upload again.')
+        return reason(code, 'Document processing did not finish; no financial decision was committed.',
                       'Inspect the recorded error. Retry a temporary service failure; replace an unreadable or unsupported source. No approval can be inferred.')
     if status in ('received', 'processing') or (data.get('run') or {}).get('state') in ('queued', 'running'):
         return reason('PROCESSING', 'Verification is still running or queued.',

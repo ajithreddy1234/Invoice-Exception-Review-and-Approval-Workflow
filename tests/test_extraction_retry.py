@@ -1,4 +1,5 @@
 """Bounded retries never retry invalid candidates or multiply SDK attempts."""
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 import httpx
@@ -55,3 +56,29 @@ def test_auth_configuration_invalid_json_and_empty_outputs_are_not_retried(outco
     value,failure,calls,_,progress,sleep=run([outcome])
     assert value is None and failure and len(calls)==1 and not progress
     sleep.assert_not_called()
+
+
+def test_model_extras_are_dropped_at_the_provider_boundary():
+    payload = candidate().model_dump()
+    payload['approved'] = True
+    payload['invoice_number']['notes'] = 'unexpected'
+    payload['invoice_number']['source']['confidence'] = 99
+    value, failure, calls, _, _, _ = run([json.dumps(payload)])
+    assert value == candidate()
+    assert failure is None and len(calls) == 1
+
+
+def test_ignoring_extras_still_requires_known_fields_with_strict_types():
+    payload = candidate().model_dump()
+    payload['notes'] = 'unexpected'
+    payload.pop('invoice_number')
+    value, failure, calls, _, _, _ = run([json.dumps(payload)])
+    assert value is None and failure == 'EXTRACTION_MISSING_FIELDS' and len(calls) == 1
+
+    payload['invoice_number'] = {'value': 123, 'source': None}
+    value, failure, calls, _, _, _ = run([json.dumps(payload)])
+    assert value is None and failure == 'EXTRACTION_INVALID_RESPONSE' and len(calls) == 1
+
+    payload['invoice_number']['value'] = None
+    value, failure, calls, _, _, _ = run([json.dumps(payload)])
+    assert value.invoice_number.value is None and failure is None and len(calls) == 1

@@ -30,8 +30,9 @@ OCR_TIMEOUT_SECONDS = 25
 
 
 class ExtractionError(ValueError):
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, missing_fields: tuple[str, ...] = ()):
         self.code = code
+        self.missing_fields = missing_fields
         super().__init__(code)
 
 
@@ -491,7 +492,8 @@ class GeminiExtractor:
 
         Pass native JSON Schema on its dedicated wire field: the legacy
         response_schema conversion can incorrectly snake-case additionalProperties.
-        The returned JSON is independently validated by the strict local model.
+        The local model validates required fields, types and constraints while
+        ignoring unexpected fields from the provider.
         """
         if not document.pages or any(len(page.text) > MAX_TEXT_PER_PAGE for page in document.pages):
             raise ExtractionError("DOCUMENT_TEXT_INVALID")
@@ -532,10 +534,18 @@ class GeminiExtractor:
                         time.sleep(delay)
                 if not response.text:
                     raise ExtractionError("EXTRACTION_EMPTY_RESPONSE")
-                return InvoiceCandidate.model_validate_json(response.text)
+                return InvoiceCandidate.model_validate_json(response.text, extra="ignore")
         except ExtractionError:
             raise
         except ValidationError as exc:
+            missing_fields = tuple(sorted({
+                error["loc"][0]
+                for error in exc.errors(include_input=False, include_context=False, include_url=False)
+                if error["type"] == "missing" and error["loc"]
+                and error["loc"][0] in InvoiceCandidate.model_fields
+            }))
+            if missing_fields:
+                raise ExtractionError("EXTRACTION_MISSING_FIELDS", missing_fields=missing_fields) from exc
             raise ExtractionError("EXTRACTION_INVALID_RESPONSE") from exc
         except Exception as exc:
             # Provider errors can include request details; do not expose them.
