@@ -15,6 +15,7 @@ from .extraction import DocumentText, ExtractionError, GeminiExtractor
 from .publication import PublicationConflict, SheetsPublisher
 from .rules import evaluate
 from .extraction_cache import saved_extraction, extraction_metadata
+from .document_triage import missing_invoice_candidate, non_invoice_reason
 
 PIPELINE_VERSION = 'invoice-v0.11'
 
@@ -202,8 +203,16 @@ class Pipeline:
             if sha256(data).hexdigest() != s['file_sha256']:
                 raise ExtractionError('SOURCE_HASH_MISMATCH')
             cached = saved_extraction(self.db, s, self.settings, PIPELINE_VERSION)
-            if cached is None:
-                document = self.reader(data,s['mime_type'])
+            document = self.reader(data,s['mime_type']) if cached is None else cached[0]
+            triage_reason = non_invoice_reason(document)
+            if triage_reason:
+                self.stage(run,'checking_document')
+                candidate = missing_invoice_candidate()
+                metadata = {
+                    'origin': 'document_triage',
+                    'reason_code': triage_reason,
+                }
+            elif cached is None:
                 self.stage(run,'extracting_fields')
                 candidate = (self.extractor.extract(document,on_retry=lambda:self.stage(run,'retrying_extraction'))
                              if isinstance(self.extractor,GeminiExtractor) else self.extractor.extract(document))
@@ -220,7 +229,7 @@ class Pipeline:
             self.stage(run,'validating')
             with self.db.transaction() as c:
                 ref, ledger = reference_and_ledger(c,candidate,s['file_sha256'])
-            if ref is None or not ref['fresh']:
+            if ref is None or (not ref['fresh'] and not triage_reason):
                 self.fail(run,'REFERENCE_STALE_OR_MISSING','reference_hold')
                 return True
             decision = evaluate(candidate,document,ref,ledger)

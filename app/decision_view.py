@@ -75,6 +75,13 @@ def explain_decision(data):
     if status in ('received', 'processing') or (data.get('run') or {}).get('state') in ('queued', 'running'):
         return reason('PROCESSING', 'Verification is still running or queued.',
                       'Wait for the recorded outcome. The stage view shows saved events, not simulated progress.')
+    evidence = (data.get('revision') or {}).get('evidence') or {}
+    extractor = evidence.get('extractor') or {}
+    if (extractor.get('origin') == 'document_triage'
+            and extractor.get('reason_code') == 'NO_INVOICE_INFORMATION'):
+        return reason('NO_INVOICE_INFORMATION',
+                      'This document does not contain usable invoice information.',
+                      'Upload the supplier invoice with its invoice number, vendor, payable amount and line items. An administrator may reject this unrelated document with a reason.')
     reference = data.get('reference')
     if status == 'reference_hold' or (reference and (reference.get('fresh') is False or reference.get('is_active') is False)):
         return reason('REFERENCE_REFRESH_REQUIRED', 'The validation references are stale or no longer active.',

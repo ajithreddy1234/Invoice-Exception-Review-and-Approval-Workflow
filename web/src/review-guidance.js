@@ -13,6 +13,7 @@ export function reviewGuidance(data, role) {
   // balance hold is not evidence of overbilling when the payable is unreadable.
   if (
     [
+      "NO_INVOICE_INFORMATION",
       "PAYABLE_MISSING",
       "DATE_REVIEW_REQUIRED",
       "INVOICE_NUMBER_REQUIRED",

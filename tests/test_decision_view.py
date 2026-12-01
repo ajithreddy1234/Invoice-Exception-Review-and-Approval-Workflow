@@ -83,3 +83,14 @@ def test_date_and_conflicting_total_holds_have_specific_non_override_actions():
 def test_missing_allocation_is_the_primary_blocker_before_dependent_arithmetic():
     data=held('line_allocation',None);data['validation']['checks'].append({'code':'arithmetic','status':'review'})
     assert explain_decision(data)['reason_code']=='LINE_ALLOCATION'
+
+
+def test_non_invoice_has_an_upload_action_even_when_reference_is_stale():
+    data=held('required_fields',None)
+    data['revision']={'evidence':{'extractor':{
+        'origin':'document_triage','reason_code':'NO_INVOICE_INFORMATION'}}}
+    data['reference']={'fresh':False}
+    result=explain_decision(data)
+    assert result['reason_code']=='NO_INVOICE_INFORMATION'
+    assert 'Upload the supplier invoice' in result['next_action']
+    assert result['commitment']=='not_recorded' and result['report']=='not_required'

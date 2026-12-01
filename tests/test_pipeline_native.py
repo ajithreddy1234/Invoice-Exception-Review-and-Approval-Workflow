@@ -29,7 +29,7 @@ import pytest
 from app.auth import COOKIE
 from app.config import Settings
 from app.db import Database
-from app.extraction import MAX_BYTES, CandidateField, CandidateLine, InvoiceCandidate, Source, read_document
+from app.extraction import MAX_BYTES, CandidateField, CandidateLine, ExtractionError, InvoiceCandidate, Source, read_document
 from app.main import create_app
 from app.processing import Pipeline
 from app.procurement import import_reference, parse_reference
@@ -68,6 +68,20 @@ def candidate(number='INV-1001',po='PO-FULL',description='Office support package
 def sample():
     directory=Path(__file__).resolve().parent/'reference_data'
     return parse_reference({p.stem:list(csv.reader(p.open())) for p in directory.glob('*.csv')})
+
+
+def resume_pdf(text):
+    import io
+    from reportlab.pdfgen import canvas
+    output=io.BytesIO()
+    page=canvas.Canvas(output)
+    cursor=page.beginText(50,780)
+    for line in text.splitlines():
+        cursor.textLine(line)
+    page.drawText(cursor)
+    page.showPage()
+    page.save()
+    return output.getvalue()
 
 
 class MemoryStorage:
@@ -149,6 +163,77 @@ def state(system,sid):
 
 def scalar(system,sql,params=None):
     with system['db'].transaction() as conn:return next(iter(conn.execute(sql,params).fetchone().values()))
+
+
+@pytest.mark.parametrize('text',[
+    'Alex Example\nEducation\nExample University\nSkills\nPython and SQL',
+    'Meeting notes\nDiscussed next week and assigned the next release tasks.',
+    'Education\nAccounting\nWork experience\nBuilt an invoice processing system.',
+])
+def test_unrelated_upload_saves_nine_checks_without_provider_or_commitment(system,text):
+    sid,_=upload(system,data=resume_pdf(text),display_name='supplier-invoice.pdf')
+    with patch.object(system['extractor'],'extract',side_effect=AssertionError('Provider must be skipped')):
+        assert system['pipeline'].process_once()
+    result=state(system,sid)
+    assert result['submission']['status']=='needs_review'
+    assert result['run']['state']=='completed'
+    assert result['run']['error_code'] is None
+    assert result['decision']['reason_code']=='NO_INVOICE_INFORMATION'
+    assert set(check['code'] for check in result['validation']['checks'])==set(CHECK_CODES)
+    assert result['revision']['invoice_number'] is None
+    assert result['revision']['total_gross_minor'] is None
+    assert result['acceptance'] is None
+    assert scalar(system,'SELECT count(*) FROM app.export_tasks')==0
+    assert scalar(system,'SELECT count(*) FROM app.acceptances')==0
+    system['client'].cookies.set(COOKIE,'admin')
+    response=system['client'].post(f'/api/admin/submissions/{sid}/accept',
+        headers={'Origin':ORIGIN},json={'reason':'Accept this document anyway'})
+    assert response.status_code==409
+
+
+def test_existing_failed_unrelated_upload_can_be_retried_without_calling_model(system):
+    sid,_=upload(system,data=resume_pdf('Education\nExample University\nSkills\nSQL and Python'))
+    with patch('app.processing.non_invoice_reason',return_value=None),patch.object(
+            system['extractor'],'extract',side_effect=ExtractionError('EXTRACTION_UNAVAILABLE')):
+        assert system['pipeline'].process_once()
+    assert state(system,sid)['submission']['status']=='processing_failed'
+    response=system['client'].post(f'/api/submissions/{sid}/retry',headers={'Origin':ORIGIN},json={})
+    assert response.status_code==202
+    with patch.object(system['extractor'],'extract',side_effect=AssertionError('Provider must be skipped')):
+        assert system['pipeline'].process_once()
+    assert state(system,sid)['submission']['status']=='needs_review'
+    assert scalar(system,'SELECT count(*) FROM app.acceptances')==0
+    assert scalar(system,'SELECT count(*) FROM app.export_tasks')==0
+
+
+def test_unrelated_source_is_checked_again_when_a_cached_candidate_exists(system):
+    from app.extraction import read_document
+    data=resume_pdf('Education\nExample University\nSkills\nSQL and Python')
+    sid,_=upload(system,data=data)
+    cached=(read_document(data,'application/pdf'),candidate(),uuid4())
+    with patch('app.processing.saved_extraction',return_value=cached),patch.object(
+            system['extractor'],'extract',side_effect=AssertionError('Provider must be skipped')):
+        assert system['pipeline'].process_once()
+    result=state(system,sid)
+    assert result['decision']['reason_code']=='NO_INVOICE_INFORMATION'
+    assert result['revision']['total_gross_minor'] is None
+    assert scalar(system,'SELECT count(*) FROM app.acceptances')==0
+
+
+def test_stale_references_do_not_hide_an_unrelated_document_result(system):
+    from app.processing import reference_and_ledger
+    sid,_=upload(system,data=resume_pdf('Meeting notes\nRelease tasks and owners for next week.'))
+    def stale_reference(*args):
+        ref,ledger=reference_and_ledger(*args)
+        ref['fresh']=False
+        return ref,ledger
+    with patch('app.processing.reference_and_ledger',side_effect=stale_reference):
+        assert system['pipeline'].process_once()
+    result=state(system,sid)
+    assert result['submission']['status']=='needs_review'
+    assert result['decision']['reason_code']=='NO_INVOICE_INFORMATION'
+    assert len(result['validation']['checks'])==9
+    assert scalar(system,'SELECT count(*) FROM app.acceptances')==0
 
 
 def test_recorded_decision_timing_policy_and_historical_reference(system):
